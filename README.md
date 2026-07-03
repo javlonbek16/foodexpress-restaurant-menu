@@ -55,3 +55,6 @@ Restoranlar, kategoriyalar, menyu va taomlar katalogi. Mijoz ilovasi shu yerdan 
 
 ## 7. O'rganish maqsadi
 FastAPI + SQLAlchemy/Pydantic, RESTful katalog dizayni, JWT tekshiruv, ownership asosida avtorizatsiya, servislararo ichki API.
+
+
+# Deployed in Aws: http://13.60.215.42:8001/docs
