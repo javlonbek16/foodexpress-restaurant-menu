@@ -460,7 +460,7 @@ def menuitems(request):
         return Response(serializer.data, status=status.HTTP_200_OK)
     
     elif request.method == 'POST':
-        if not request.user.is_authenticated or not request.user.has_perm('menu_manage'):
+        if not request.user.is_authenticated or not request.user.has_perm('menu.manage'):
             return Response({"detail":"Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
         if request.user.role == "RESTAURANT_OWNER":
