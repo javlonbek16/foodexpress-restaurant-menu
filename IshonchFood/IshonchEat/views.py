@@ -15,6 +15,7 @@ from drf_spectacular.types import OpenApiTypes
 from django.db.models import Q
 
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
+#from rest_framework.permissions import IsAuthenticated
 
 
 
@@ -191,7 +192,16 @@ def general_category_detail(request,id):
 @extend_schema(
     methods=['GET'],
     responses={200: RestaurantSerializer(many=True)},
-    description="Retrieve a list of all restaurants. (Public)",
+    parameters=[
+        OpenApiParameter(
+            name='search',
+            type=str,
+            location=OpenApiParameter.QUERY,
+            description='Search restaurants by name (case-insensitive)' #  For example, a case-insensitive search for "apple" will successfully find "Apple", "APPLE", and "aPpLe"
+
+        )
+    ],
+    description="Retrieve a list of all restaurants. (Public) Supports filtering by name using ?search=...",
     tags=['Restaurants']
 )
 @extend_schema(
@@ -218,10 +228,18 @@ def general_category_detail(request,id):
 @parser_classes([JSONParser,MultiPartParser,FormParser])
 def all_restaurants(request):
     if request.method == 'GET':
-        # it matches exactly what the RestaurantSerializer requires.
-        restaurant = Restaurant.objects.prefetch_related('categories').all()
+        # 1. Start with your base optimization query
+        queryset = Restaurant.objects.prefetch_related('categories').all()
 
-        serializer = RestaurantSerializer(restaurant, many=True)
+        # 2. Extract the 'search' parameter from the URL query string
+        search_query = request.query_params.get('search',None)
+
+        # 3. If the user provided  a search term, filter the queryset dynamically
+        if search_query:
+            queryset = queryset.filter(name__icontains=search_query)
+
+        # 4. Pass the filtered queryset to your serializer
+        serializer = RestaurantSerializer(queryset, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
     
     elif request.method == 'POST':
@@ -367,12 +385,22 @@ def all_categories_menu(request):
 
     elif request.method == 'POST':
         # # Ownership validation check for RESTAURANT role
-        if request.user.role == "RESTAURANT_OWNER":
-            target_restaurant_id = request.data.get('restaurant')
+        if request.user.role == "RESTAURANT_OWNER" or request.user.role == "ADMIN":
+            target_restaurant_uuid = request.data.get('restaurant')
             #  Check if 'owner_user_id' is the correct field name on your Restaurant model!
-            restaurant_profile = get_object_or_404(Restaurant, id=target_restaurant_id)
-            if str(restaurant_profile.owner_user_id) != str(request.user.id):
-                return Response({"detail":"You do not own this target restaurant location."},status=status.HTTP_403_FORBIDDEN)
+            restaurant_profile = get_object_or_404(Restaurant, id=target_restaurant_uuid)
+
+
+            user_id = getattr(request.user, 'id', getattr(request.user, 'user_id', None))
+            
+           
+            print(f"DEBUG: Owner in DB = {restaurant_profile.owner_user_id} (Type: {type(restaurant_profile.owner_user_id)})")
+            print(f"DEBUG: User from JWT = {user_id} (Type: {type(user_id)})")
+            print(f"DEBUG: User from JWT = {user_id} (Type: {type(user_id)})")
+
+            if str(restaurant_profile.owner_user_id) != str(user_id):
+                return Response({"detail": "You do not own this target restaurant location.",
+            "debug_info": f"Restaurant owner is {restaurant_profile.owner_user_id}, but you are logged in as {user_id}"},status=status.HTTP_403_FORBIDDEN)
 
         deserializer = CategoryMenuSerializer(data=request.data)
         deserializer.is_valid(raise_exception=True)
@@ -396,15 +424,22 @@ def all_categories_menu(request):
         tags=['Category Menu of Restaurant']
     )
 )
-# DELETE and PATCH Single Menu Categories of Restaurant
+# GET,DELETE and PATCH Single Menu Categories of Restaurant
 @api_view(['GET','PATCH','DELETE'])
 @authentication_classes([JWTSharedSecretAuthentication])
 def category_menu_detail(request,id):
 
+    # Fetch the category menu object
     category_menu = get_object_or_404(CategoryMenu, id=id) 
+
+
+    # 1. Handle Read Operations (Public/Token-bound depending on your JWT setup)
     if request.method == 'GET':
         serializer = CategoryMenuSerializer(category_menu)
         return Response(serializer.data,status=status.HTTP_200_OK)
+
+
+    # 2. Global Permission Guard for Write Operations (PATCH, DELETE)
     if not request.user.is_authenticated or not request.user.has_perm('menu.manage'):
         return Response({"detail":"Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
@@ -412,7 +447,7 @@ def category_menu_detail(request,id):
 
     # Check ownership
     is_owner=str(category_menu.restaurant.owner_user_id) == str(request.user.id)
-    is_admin = request.user.role == "ADMIN"
+    is_admin = getattr(request.user, 'role', None) == "ADMIN"  # Safe lookup
 
     if not (is_owner or is_admin):
          return Response({"detail":"You do not have access to alter this restaurant layout."},status=status.HTTP_403_FORBIDDEN)
@@ -455,7 +490,7 @@ def category_menu_detail(request,id):
 @authentication_classes([JWTSharedSecretAuthentication])
 def menuitems(request):
     if request.method == 'GET':
-        menu_items = MenuItem.objects.prefetch_related('category')
+        menu_items = MenuItem.objects.select_related('restaurant_uuid').prefetch_related('category')
         serializer = MenuItemSerializer(menu_items,many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
     
@@ -502,11 +537,12 @@ def menuitem_detail(request,id):
         serializer = MenuItemSerializer(menuitem)
         return Response(serializer.data,status=status.HTTP_200_OK)
 
+    # Permissions Guard
     if not request.user.is_authenticated or not request.user.has_perm('menu.manage'):
         return Response({"detail":"Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
-    is_owner = str(menuitem.category.restaurant.owner_user_id) == str(request.user.id)
-    is_admin = request.user.role == 'ADMIN'
+    is_owner = menuitem.category.filter(restaurant__owner_user_id=request.user.id).exists()
+    is_admin = getattr(request.user, 'role', None) == "ADMIN"
 
     if not (is_owner or is_admin):
         return Response({"detail":"You do not own the restaurant providing this food item."},status=status.HTTP_403_FORBIDDEN)
@@ -523,22 +559,33 @@ def menuitem_detail(request,id):
         return Response({'message':"Delete Menuite successfully"},status=status.HTTP_204_NO_CONTENT)
 
 
-
+# Get only MenuItem with discount_status=True
+@extend_schema(
+    methods=['GET'],
+    responses={200:MenuItemSerializer},
+    tags=['Menu Items']
+)
+@api_view(['GET'])
+@authentication_classes([JWTSharedSecretAuthentication])
+def discounted_menuitems(request):
+    menu_items = MenuItem.objects.select_related('restaurant_uuid').prefetch_related('category').filter(discount_status=True)
+    serializer = MenuItemSerializer(menu_items,many=True)
+    return Response(serializer.data, status=status.HTTP_200_OK)
 
 # ===============================================
 # 6, 7, 8, 9 PUBLIC FILTER CHANNELS (Open Access)
 # ===============================================
 
-#6. GET Restaurant menu all items by restaurant_id
+#6. GET Restaurant menu all items by restaurant_uuid
 @extend_schema(
     methods = ['GET'],
     responses={200: MenuItemSerializer(many=True)},
     description="Get all menu items for a specific restaurant by filtering through its menu categories.",
-    tags=["Find menu all items by restaurant_id"]
+    tags=["Find menu all items by restaurant_uuid"]
 )
 
 @api_view(['GET'])
-#@authentication_classes([JWTSharedSecretAuthentication])
+@authentication_classes([JWTSharedSecretAuthentication])
 def restaurant_menu(request, restaurant_uuid):
     # 1. Verify that the restaurant exists
     restaurant = get_object_or_404(Restaurant, id=restaurant_uuid)
@@ -556,11 +603,11 @@ def restaurant_menu(request, restaurant_uuid):
 @extend_schema(
     methods=['GET'],
     responses={200:CategoryMenuSerializer(many=True)},
-    description="get menu category by restaurant_id",
-    tags=["Find menu category by restaurant_id"]
+    description="get menu category by restaurant_uuid",
+    tags=["Find menu category by restaurant_uuid"]
 )
 @api_view(['GET'])
-#@authentication_classes([JWTSharedSecretAuthentication])
+@authentication_classes([JWTSharedSecretAuthentication])
 def restaurant_menu_category(request,restaurant_uuid):
      # 1. Verify that the restaurant exists
     restaurant = get_object_or_404(Restaurant,id=restaurant_uuid)
@@ -598,7 +645,7 @@ def restaurant_menu_category(request,restaurant_uuid):
     tags=["Filter restaurants by General Category"],
 )
 @api_view(["GET"])
-#@authentication_classes([JWTSharedSecretAuthentication])
+@authentication_classes([JWTSharedSecretAuthentication])
 def restaurants_by_category(request,category_name):
     # category_name=request.query_params.get('category_name',None)
 
@@ -624,7 +671,7 @@ def restaurants_by_category(request,category_name):
     tags=["Get all menu items of restaurant with specific menu category"]
 )
 @api_view(['GET'])
-#@authentication_classes([JWTSharedSecretAuthentication])
+@authentication_classes([JWTSharedSecretAuthentication])
 def menu_items_by_category(request,restaurant_uuid,category_menu_name):
     # 1. Safety Check: Verify the restaurant exists
     restaurant = get_object_or_404(Restaurant, id=restaurant_uuid)
@@ -652,7 +699,7 @@ def menu_items_by_category(request,restaurant_uuid,category_menu_name):
     tags=['Resturant Category Menu -> Menu Items']
 )
 @api_view()
-#@authentication_classes([JWTSharedSecretAuthentication])
+@authentication_classes([JWTSharedSecretAuthentication])
 def restaurant_menu_detail(request,restaurant_uuid):
     categories = (
         CategoryMenu.objects.filter(restaurant_id=restaurant_uuid)
@@ -687,7 +734,7 @@ def restaurant_menu_detail(request,restaurant_uuid):
     tags=['Search']
 )
 @api_view(['GET'])
-#@authentication_classes([JWTSharedSecretAuthentication])
+@authentication_classes([JWTSharedSecretAuthentication])
 def global_search(request):
     query = request.query_params.get('query', '').strip()
     
@@ -713,3 +760,7 @@ def global_search(request):
         "restaurants": restaurant_serializer.data,
         "items": item_serializer.data
     }, status=status.HTTP_200_OK)
+
+
+
+
