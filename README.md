@@ -57,4 +57,4 @@ Restoranlar, kategoriyalar, menyu va taomlar katalogi. Mijoz ilovasi shu yerdan 
 FastAPI + SQLAlchemy/Pydantic, RESTful katalog dizayni, JWT tekshiruv, ownership asosida avtorizatsiya, servislararo ichki API.
 
 
-# Deployed in Aws: http://13.60.215.42:8001/docs
+# Deployed in Aws: http://product.foodex.uz/docs
